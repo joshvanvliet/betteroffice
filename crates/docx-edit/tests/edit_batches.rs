@@ -2980,6 +2980,89 @@ fn numbered_insert_before_keeps_the_main_refusal() {
 }
 
 #[test]
+fn suggested_paragraph_continues_the_list_and_resolves() {
+    let first = p(
+        "00000001",
+        concat!(
+            r#"<w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr></w:pPr>"#,
+            r#"<w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/></w:rPr><w:t>One</w:t></w:r>"#
+        ),
+    );
+    let bytes = numbered_style_package(&(first + &p("00000002", &r("After"))), "");
+    for accept in [true, false] {
+        let doc = open_package(&bytes);
+        let number = properties(&doc, "00000001").remove("numPr").unwrap();
+        let font = marks(&doc, "body", "One").remove("fontFamily").unwrap();
+        let insert = insert_paragraphs(
+            "00000001",
+            TargetEdge::End,
+            vec![new_paragraph("Two", None)],
+        );
+        let request = request(&doc, vec![suggested(guarded(insert, "One"), "Ann")]);
+        let before = doc.encode_state_as_update_v1();
+        let validation = doc.validate_edits(&request).unwrap().unwrap();
+        assert_eq!(doc.encode_state_as_update_v1(), before);
+        assert!(validation.previews[0].would_create_revisions);
+        assert_eq!(validation.previews[0].new_paragraph_count, 1);
+        let applied = apply_request(&doc, &UndoSession::new(), &request);
+        let receipt = &applied.receipts[0];
+        let id = &receipt.new_paragraphs[0].para_id;
+        assert_eq!(properties(&doc, id).get("numPr"), Some(&number));
+        assert_eq!(marks(&doc, "body", "Two").get("fontFamily"), Some(&font));
+        assert_eq!(accepted(&doc), ["One", "Two", "After"]);
+        assert!(!receipt.revision_ids.is_empty());
+        for revision in &receipt.revision_ids {
+            let target = ChangeTarget::Revision(revision.clone());
+            let ctx = EditCtx::local("", "");
+            if accept {
+                doc.accept_change(&ctx, &target).unwrap();
+            } else {
+                doc.reject_change(&ctx, &target).unwrap();
+            }
+        }
+        assert!(doc.list_changes("body").unwrap().is_empty());
+        if accept {
+            assert_eq!(accepted(&doc), ["One", "Two", "After"]);
+            assert_eq!(properties(&doc, id).get("numPr"), Some(&number));
+        } else {
+            assert_eq!(accepted(&doc), ["One", "After"]);
+        }
+        assert_eq!(
+            properties(&doc, &para_ids(&doc)[0]).get("numPr"),
+            Some(&number)
+        );
+        assert_eq!(marks(&doc, "body", "One").get("fontFamily"), Some(&font));
+    }
+}
+
+#[test]
+fn suggested_paragraph_at_section_end_refuses_the_whole_batch() {
+    let closing = p(
+        "00000002",
+        r#"<w:pPr><w:sectPr><w:type w:val="nextPage"/></w:sectPr></w:pPr><w:r><w:t>End</w:t></w:r>"#,
+    );
+    let doc = open(&(p("00000001", &r("Start")) + &closing + &p("00000003", &r("Next"))));
+    let before = doc.encode_state_as_update_v1();
+    let insert = |id| {
+        suggested(
+            insert_paragraphs(id, TargetEdge::End, vec![new_paragraph("New", None)]),
+            "Ann",
+        )
+    };
+    let request = request(&doc, vec![insert("00000001"), insert("00000002")]);
+    let refusal = doc.validate_edits(&request).unwrap().unwrap_err();
+    assert_eq!(refusal.failure.step_index, Some(1));
+    assert_eq!(refusal.failure.code, EditFailureCode::Unsupported);
+    assert_eq!(
+        doc.apply_edits(&request, &UndoSession::new())
+            .unwrap()
+            .unwrap_err(),
+        refusal
+    );
+    assert_eq!(doc.encode_state_as_update_v1(), before);
+}
+
+#[test]
 fn numbered_insert_validation_agrees_with_application() {
     let doc = open_package(&numbered_style_package(&p("00000001", &r("Anchor")), ""));
     let undo = UndoSession::new();
@@ -5397,7 +5480,11 @@ fn suggested_text_steps_author_revisions_that_resolve() {
         code(
             &doc,
             vec![suggested(
-                insert_paragraphs("00000001", TargetEdge::End, vec![new_paragraph("x", None)]),
+                insert_paragraphs(
+                    "00000001",
+                    TargetEdge::Start,
+                    vec![new_paragraph("x", None)]
+                ),
                 "Ann"
             )]
         ),

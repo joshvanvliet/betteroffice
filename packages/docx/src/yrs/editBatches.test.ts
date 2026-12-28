@@ -8,6 +8,7 @@ import { unzipContainer } from '../docx/wasm';
 import { preloadEditWasm } from '../wasm/edit';
 import {
   createYrsSession,
+  saveYrsDocx,
   type DocxEditRequest,
   type DocxEditResult,
   type DocxEditStep,
@@ -111,6 +112,46 @@ async function open(bytes = fixture()): Promise<YrsSession> {
 
 describe('YrsSession edit batches', () => {
   beforeAll(() => preloadEditWasm(new Uint8Array(readFileSync(WASM))), 30_000);
+
+  it.each(['accept', 'reject'] as const)('can %s a suggested paragraph after reopening the file', async decision => {
+    const session = await open(fixture(paragraph('00000001', run('One')) + paragraph('00000002', run('After'))));
+    try {
+      const result = applied(session.applyEdits({
+        expectVersion: session.version(),
+        source: 'host',
+        steps: [{
+          op: 'insertParagraphs',
+          target: { story: 'body', paraId: '00000001' },
+          at: 'end',
+          paragraphs: [{ text: 'Two' }],
+          suggest: { author: 'Ann', date: '2026-07-13T12:00:00Z' },
+        }],
+      }));
+      expect(result.receipts[0]!.newParagraphs).toHaveLength(1);
+      expect(result.receipts[0]!.revisionIds.length).toBeGreaterThan(0);
+      const saved = await saveYrsDocx(session);
+      const reopened = await open(new Uint8Array(saved.bytes));
+      try {
+        expect(texts(reopened)).toEqual(['One', 'Two', 'After']);
+        const changes = reopened.listRevisions();
+        expect(changes.map(change => change.kind)).toContain('pPrIns');
+        expect(changes.map(change => change.kind)).toContain('insertion');
+        for (const revisionId of new Set(changes.map(change => change.revisionId))) {
+          if (decision === 'accept') reopened.acceptChange({ revisionId });
+          else reopened.rejectChange({ revisionId });
+        }
+        expect(reopened.listRevisions()).toHaveLength(0);
+        const final = await saveYrsDocx(reopened);
+        expect(blockOrder(text(part(final.bytes, 'word/document.xml')))).toEqual(
+          decision === 'accept' ? ['One', 'Two', 'After'] : ['One', 'After']
+        );
+      } finally {
+        reopened.destroy();
+      }
+    } finally {
+      session.destroy();
+    }
+  });
 
   it('reads versioned text with one U+FFFC per atom and finds reusable ranges', async () => {
     const session = await open();

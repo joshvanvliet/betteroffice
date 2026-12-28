@@ -836,6 +836,11 @@ enum Effect {
         at: u32,
         records: Vec<ParagraphRecord>,
     },
+    SuggestParagraph {
+        at: u32,
+        text: String,
+        ctx: EditCtx,
+    },
     PageBreak {
         at: u32,
         split: bool,
@@ -864,9 +869,10 @@ impl Effect {
     /// The story index the effect starts at, for effects that shift later indices.
     fn shifting_start(&self) -> Option<u32> {
         match self {
-            Self::Insert { at, .. } | Self::Paragraphs { at, .. } | Self::PageBreak { at, .. } => {
-                Some(*at)
-            }
+            Self::Insert { at, .. }
+            | Self::Paragraphs { at, .. }
+            | Self::SuggestParagraph { at, .. }
+            | Self::PageBreak { at, .. } => Some(*at),
             Self::Replace { start, .. }
             | Self::Delete { start, .. }
             | Self::Rich { start, .. }
@@ -1660,7 +1666,6 @@ fn plan_insert_paragraphs<'a, T: ReadTxn>(
     let anchor = &story.paragraphs[anchor_index];
     guard(&step.expect, &anchor.text, &requested)?;
     views.check_story_writable(&target.story, &requested)?;
-    refuse_suggestion(step, &requested)?;
     if story.structurally_revised(anchor_index) {
         return Err(revision_conflict(
             "the anchor paragraph has a pending paragraph-mark revision",
@@ -1685,6 +1690,70 @@ fn plan_insert_paragraphs<'a, T: ReadTxn>(
             "an opaque block sits at the insertion point",
             &requested,
         ));
+    }
+    if step.suggest.is_some() {
+        let (
+            "body",
+            TargetEdge::End,
+            [
+                ParagraphInput {
+                    text,
+                    style_id: None,
+                    runs: None,
+                },
+            ],
+        ) = (target.story.as_str(), at, paragraphs)
+        else {
+            return Err(unsupported(
+                "this operation cannot be recorded as a tracked change",
+                &requested,
+            ));
+        };
+        if anchor.mark.section() {
+            return Err(unsupported("the paragraph ends a section", &requested));
+        }
+        if anchor.has_revisions() || anchor.has_suggested_formatting() {
+            return Err(revision_conflict(
+                "the paragraph carries a tracked change",
+                &requested,
+            ));
+        }
+        if !anchor.embeds.is_empty()
+            || field_result_blocks(&story, views.txn()).contains(&anchor.para_id)
+        {
+            return Err(unsupported(
+                "the paragraph contains an embed or a field result",
+                &requested,
+            ));
+        }
+        let ctx = edit_ctx(&step.suggest, &requested)?;
+        if text.is_empty() || validate_text(text).is_err() || !text.chars().all(xml_character) {
+            return Err(invalid(
+                "a suggested paragraph needs one non-empty line of text",
+                &requested,
+            ));
+        }
+        let at = anchor.pilcrow;
+        return Ok(Planned {
+            index,
+            story: target.story.clone(),
+            target: requested,
+            claims: vec![Claim::Point(at), Claim::Point(boundary)],
+            touched: vec![target.para_id.clone()],
+            exclusive: true,
+            effect: Some(Effect::SuggestParagraph {
+                at,
+                text: text.clone(),
+                ctx,
+            }),
+            shape: Shape::NewParagraphs,
+            removed: Vec::new(),
+            new_paragraph_count: 1,
+            suggest: true,
+            control: None,
+            also_changes: None,
+            companion: false,
+        });
     }
     let anchor_style = anchor.mark.style_id();
     let allow_numbered = at == TargetEdge::End
@@ -3709,6 +3778,23 @@ fn execute(stage: &EditingDoc, steps: &[Planned]) -> EditResult<Vec<Option<Execu
                     .map_err(fail)?;
                 outcome.revision_ids = receipt.revision_ids;
                 outcome.inserted_offset = at - start;
+            }
+            Some(Effect::SuggestParagraph { at, text, ctx }) => {
+                let split = stage
+                    .split_paragraph(ctx, Position::new(story, *at), None)
+                    .map_err(fail)?;
+                let typed = stage
+                    .insert_text(
+                        ctx,
+                        Position::new(story, *at + 1),
+                        text,
+                        FormatPolicy::Inherit,
+                    )
+                    .map_err(fail)?;
+                outcome.new_ids.push(split.second_para_id);
+                outcome.revision_ids = split.revision_ids;
+                outcome.revision_ids.extend(typed.revision_ids);
+                outcome.revision_ids.dedup();
             }
             Some(Effect::Paragraphs { at, records }) => {
                 outcome.new_ids = stage
