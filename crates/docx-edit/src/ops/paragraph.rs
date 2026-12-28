@@ -87,10 +87,7 @@ pub const STYLE_CONTROLLED_MARKS: [&str; 7] = [
     "strike",
 ];
 
-/// The only paragraph properties an EMPTY second half inherits on split —
-/// pressing Enter at the end of a paragraph starts a clean one that keeps the
-/// style and vertical rhythm but nothing else, with run defaults rebuilt from
-/// the formatting at the caret.
+/// Properties inherited alongside the list when splitting at the end.
 const INHERITED_PARA_ATTRS: [&str; 11] = [
     "defaultTextFormatting",
     "pStyle",
@@ -393,7 +390,7 @@ impl EditingDoc {
     ///
     /// - mid-paragraph: it keeps its own properties;
     /// - at the paragraph end, so the second half is empty: only
-    ///   the `INHERITED_PARA_ATTRS` subset survives, with `defaultTextFormatting`
+    ///   the list and `INHERITED_PARA_ATTRS` survive, with `defaultTextFormatting`
     ///   rebuilt from the run formatting at the caret, so typing continues in it;
     /// - at the end WITH a `next_style`: it switches to that style's
     ///   projection outright instead.
@@ -501,7 +498,9 @@ impl EditingDoc {
             } else {
                 // Blank-attr inheritance: keep only the inherited subset; borders fall out of it.
                 for (key, _) in &props {
-                    if !INHERITED_PARA_ATTRS.contains(&key.as_str()) {
+                    if !INHERITED_PARA_ATTRS.contains(&key.as_str())
+                        && !crate::list_definitions::continues_list(key)
+                    {
                         orig_map.remove(txn, key);
                     }
                 }
@@ -2873,6 +2872,67 @@ mod tests {
             }
         }
         panic!("paragraph {para_id} not found");
+    }
+
+    #[test]
+    fn suggested_list_item_keeps_numbering_and_font_through_review() {
+        for accept in [true, false] {
+            let doc = numbered_doc(concat!(
+                r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr>"#,
+                r#"<w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/></w:rPr><w:t>One</w:t></w:r></w:p>"#
+            ));
+            let local = EditCtx::local("Ada", "2026-07-13T12:00:00Z");
+            let author = local.clone().suggesting();
+            let first = &doc.paragraphs("body").unwrap()[0];
+            let number = first.properties.get("numPr").unwrap();
+            let font = &paragraph_runs(&doc, &first.para_id)[0].1["fontFamily"];
+            let split = doc
+                .split_paragraph(&author, Position::new("body", 3), None)
+                .unwrap();
+            let typed = doc
+                .insert_text(
+                    &author,
+                    Position::new("body", 4),
+                    "Two",
+                    FormatPolicy::Inherit,
+                )
+                .unwrap();
+            let pending = doc.paragraphs("body").unwrap();
+            assert_eq!(pending[1].properties.get("numPr"), Some(number));
+            assert!(pending[0].properties.contains_key("pPrIns"));
+            let runs = paragraph_runs(&doc, &split.second_para_id);
+            assert!(runs[0].1.contains_key("ins"));
+            assert_eq!(runs[0].1.get("fontFamily"), Some(font));
+            assert!(!typed.revision_ids.is_empty());
+            assert!(!split.revision_ids.is_empty());
+            for id in typed
+                .revision_ids
+                .into_iter()
+                .chain(split.revision_ids)
+                .collect::<std::collections::BTreeSet<_>>()
+            {
+                let target = crate::ChangeTarget::Revision(id);
+                if accept {
+                    doc.accept_change(&local, &target).unwrap();
+                } else {
+                    doc.reject_change(&local, &target).unwrap();
+                }
+            }
+            assert!(doc.list_changes("body").unwrap().is_empty());
+            let after = doc.paragraphs("body").unwrap();
+            assert_eq!(after.len(), if accept { 2 } else { 1 });
+            assert_eq!(after[0].text, "One");
+            if accept {
+                assert_eq!(after[1].text, "Two");
+            }
+            for p in after {
+                assert_eq!(p.properties.get("numPr"), Some(number));
+                assert_eq!(
+                    paragraph_runs(&doc, &p.para_id)[0].1.get("fontFamily"),
+                    Some(font)
+                );
+            }
+        }
     }
 
     fn insert_authored_numbered_quote(style: &str, with_cs: bool) -> (EditingDoc, String) {
