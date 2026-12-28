@@ -45,6 +45,10 @@ const SOURCE_LIST_KEYS: [&str; 14] = [
     "listMarkerSuffix",
 ];
 
+pub(crate) fn continues_list(key: &str) -> bool {
+    SOURCE_LIST_KEYS.contains(&key) || matches!(key, LIST_DEF | LIST_LEVEL_INDENTS)
+}
+
 /// The kind of list the editor creates.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ListKind {
