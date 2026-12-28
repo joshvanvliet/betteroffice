@@ -1098,12 +1098,12 @@ puts the break after an empty target's leading blocks. A target with inline
 content gets the break in a new paragraph. It refuses in suggesting mode.
 The native Rust package refuses this step because it cannot save an inserted page break.
 Paragraph insertion, deletion, page breaks and styling need a session opened from
-DOCX bytes. Inline atoms cannot be replaced. Numbered paragraphs and styles that
-define or inherit numbering refuse with `unsupported`. Steps also refuse content-locked
+DOCX bytes. Inline atoms cannot be replaced. With `suggest`, `insertParagraphs` can add one non-empty plain
+`text` paragraph at `end` of a body paragraph. Omit `styleId` and `runs`. The new
+paragraph continues the list and typing font. A section break, embedded
+content, field result or pending revision in the anchor prevents the edit. Steps also refuse content-locked
 controls, existing tracked changes they would touch (tracked run formatting
-included) and pending paragraph-mark revisions; paragraph and style steps
-cannot be suggested, and an inserted
-paragraph takes only its style's defaults, so it is never numbered. Deleting a
+included) and pending paragraph-mark revisions; paragraph deletion and style changes cannot be suggested. Deleting a
 span that holds tables, controls, section breaks, opaque XML, fields' cached
 results, or comments and bookmarks crossing it refuses, as does a step after
 which saving would move an opaque XML block; a batch holds at most 128 steps,
